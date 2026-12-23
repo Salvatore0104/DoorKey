@@ -207,15 +207,7 @@ docker compose logs -f hr6107
 docker compose down
 ```
 
-Compose 使用命名卷 `doorkey_hr6107-data` 保存令牌和事件日志。当前示例为了
-局域网联调设置 `HR6107_AUTH_REQUIRED=0`；正式接入 Home Assistant 前必须启用认证，
-并通过 `HR6107_API_TOKEN` 注入独立令牌。
-
-### 手动启动
-
-```bash
-python run_hr6107.py
-```
+Compose 使用命名卷 `doorkey_hr6107-data`（挂载到容器 `/data`）保存访问令牌、SQLite 数据库（`hr6107.db`）、抓拍照片目录（`snapshots/`）与 JSONL 事件日志（`hr6107_service.jsonl`）。当前示例为了局域网联调设置 `HR6107_AUTH_REQUIRED=0`；正式接入 Home Assistant 前必须启用认证，并通过 `HR6107_API_TOKEN` 注入独立令牌。
 
 ### 环境变量配置
 
@@ -227,6 +219,35 @@ python run_hr6107.py
 | `HR6107_WEB_PORT` | `8088` | Web 服务端口 |
 | `HR6107_AUTH_REQUIRED` | `0` | 是否启用令牌认证 |
 | `HR6107_API_TOKEN` | (自动生成) | 自定义访问令牌 |
+| `HR6107_TIMEZONE` / `TZ` | `Asia/Shanghai` | 日志与数据库记录时区 |
+| `HR6107_DB_PATH` | `<DATA_DIR>/hr6107.db` | SQLite 数据库文件路径 |
+| `HR6107_SNAPSHOTS_DIR` | `<DATA_DIR>/snapshots` | 抓拍照片存储目录 |
+| `HR6107_MAX_SNAPSHOTS` | `500` | 最多保留的抓拍照片数量（超额自动淘汰最旧照片） |
+| `HR6107_MAX_EVENT_LOGS` | `20000` | SQLite 事件日志最大保留条数 |
+| `HR6107_SNAPSHOT_RING_DELAY` | `1.2` | 来电后自动抓拍延迟（秒） |
+| `HR6107_SNAPSHOT_ANSWER_DELAY` | `1.0` | 接听后自动抓拍延迟（秒） |
+| `HR6107_SNAPSHOT_WAIT_TIMEOUT` | `12.0` | 自动抓拍等待可解码视频帧超时（秒） |
+
+### 数据库、日志与自动抓拍接口
+
+系统默认使用 **SQLite（WAL 模式）** 持久化以下三张表：
+
+- `call_sessions`：每次呼叫会话（来电/接听/结束时间、状态、是否开门、音视频包数、抓拍数量）
+- `snapshots`：每次抓拍照片元数据（触发类型 `ring`/`answer`/`manual`、文件名、分辨率、大小、关联 `call_id`）
+- `event_logs`：全量结构化收发与状态事件日志（保留原有 `hr6107_service.jsonl` 追加写入）
+
+来电时与接听后均会自动等待可解码视频帧并使用 PyAV 编码保存为 JPEG 照片到 `snapshots/`，在网页控制台的「呼叫记录与抓拍相册」卡片中可直接浏览、放大预览、下载或删除。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/storage/stats` | SQLite 数据库与抓拍目录统计信息 |
+| `GET` | `/api/calls` | 分页查询呼叫会话记录（附带对应抓拍照片列表） |
+| `GET` | `/api/calls/{call_id}` | 查看单次呼叫详情（含关联抓拍与事件日志） |
+| `GET` | `/api/snapshots` | 分页查询抓拍照片列表（支持 `call_id` 筛选） |
+| `GET` | `/api/snapshots/{snapshot_id}/image` | 读取抓拍 JPEG 原图 |
+| `POST` | `/api/snapshots/capture` | 手动抓拍当前最新视频帧 |
+| `DELETE` | `/api/snapshots/{snapshot_id}` | 删除指定抓拍照片及磁盘文件 |
+| `GET` | `/api/logs/history` | 按方向/级别/`call_id` 分页查询历史事件日志 |
 
 ---
 

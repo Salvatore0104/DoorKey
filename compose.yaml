@@ -2,26 +2,33 @@ name: doorkey
 
 services:
   hr6107:
+    image: doorkey/hr6107:local
     build:
       context: .
-    image: doorkey/hr6107:local
+      dockerfile: Dockerfile
     container_name: hr6107
     restart: unless-stopped
+    network_mode: host
     environment:
-      HR6107_DEVICE_IP: "172.30.2.47"
-      HR6107_DOOR_IP: "172.30.2.36"
-      HR6107_LISTEN_IP: "0.0.0.0"
-      HR6107_WEB_HOST: "0.0.0.0"
-      HR6107_WEB_PORT: "8088"
+      TZ: Asia/Shanghai
+      HR6107_TIMEZONE: Asia/Shanghai
+      HR6107_DEVICE_IP: 172.30.2.47
+      HR6107_DOOR_IP: 172.30.2.36
+      HR6107_LISTEN_IP: 0.0.0.0
+      HR6107_WEB_HOST: 0.0.0.0
+      HR6107_WEB_PORT: 8088
       HR6107_AUTH_REQUIRED: "0"
-      HR6107_DATA_DIR: "/data"
-    ports:
-      - "8088:8088/tcp"
-      - "46752:46752/tcp"
-      - "46753:46753/udp"
-      - "46754:46754/udp"
+      HR6107_DATA_DIR: /data
+      HR6107_MAX_SNAPSHOTS: "500"
+      HR6107_MAX_EVENT_LOGS: "20000"
     volumes:
       - hr6107-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/health', timeout=2).read()"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
 
 volumes:
   hr6107-data:

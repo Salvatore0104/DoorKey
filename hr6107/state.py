@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from enum import StrEnum
+
+from .config import local_now_iso
 
 
 class CallState(StrEnum):
@@ -34,6 +35,7 @@ class TerminalState:
     video_packets: int = 0
     audio_packets: int = 0
     last_error: str | None = None
+    timezone_name: str = "Asia/Shanghai"
 
     def transition(self, target: CallState) -> None:
         if target == self.call_state:
@@ -47,7 +49,7 @@ class TerminalState:
             self.call_state = CallState.IDLE
         self.transition(CallState.RINGING)
         self.call_count += 1
-        self.last_call = datetime.now().isoformat(timespec="seconds")
+        self.last_call = local_now_iso(self.timezone_name, timespec="seconds")
 
     def snapshot(self) -> dict:
         return {

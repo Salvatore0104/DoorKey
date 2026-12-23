@@ -13,7 +13,7 @@ dist/
 venv/
 env/
 
-# Runtime state and secrets
+# Runtime state, database, snapshots, and secrets
 .hr6107_api_token
 .hr6107_service.pid
 .capture*.pid
@@ -21,6 +21,11 @@ env/
 hr6107_console.log
 hr6107_console.error.log
 hr6107_service.jsonl
+*.db
+*.db-wal
+*.db-shm
+snapshots/
+compose.yaml.*.bak*
 *.stderr.log
 
 # Local tooling

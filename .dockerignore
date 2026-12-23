@@ -5,6 +5,12 @@
 .playwright-cli
 .codebuddy
 captures
+tests
+snapshots
+compose.yaml.*.bak*
+*.db
+*.db-wal
+*.db-shm
 *.pcap
 *.pcapng
 *.log
