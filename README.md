@@ -317,7 +317,7 @@ Compose 使用命名卷 `doorkey_hr6107-data`（挂载到容器 `/data`）保存
 - **服务地址**：运行软件终端的家庭网地址，如 `http://192.168.1.20:8088`
 - **令牌**：取自软件终端目录的 `.hr6107_api_token`
 
-### 提供的实体
+### 提供的实体与 iOS 锁屏通知（`v0.2.0`）
 
 | 实体 | 类型 | 说明 |
 |------|------|------|
@@ -325,6 +325,9 @@ Compose 使用命名卷 `doorkey_hr6107-data`（挂载到容器 `/data`）保存
 | 通话状态 | sensor | IDLE/RINGING/ACTIVE 等 |
 | 服务状态 | sensor | 监听在线/离线 |
 | 开门 | button | 发送开门命令（10秒限频，需协议验证） |
+
+- **iOS 锁屏交互通知**：来电瞬间发送 `time-sensitive` 通知，后端完成 `ring` 抓拍后原地刷新附上门口照片；长按支持 **一键开门（Face ID 校验，自动串联接听→开门→挂断）**、**查看画面**、**拒接**。
+- **HA 服务**：`haier_hr6107.quick_unlock`、`haier_hr6107.test_notification`（可在 HA 开发者工具 → 动作中一键测试）。
 
 ### Lovelace 嵌入可视对讲页面
 

@@ -3,9 +3,9 @@
   "name": "Haier HR-6107",
   "codeowners": [],
   "config_flow": true,
-  "documentation": "https://example.invalid/haier-hr6107",
+  "documentation": "https://github.com/Salvatore0104/DoorKey",
   "integration_type": "device",
-  "iot_class": "local_polling",
+  "iot_class": "local_push",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

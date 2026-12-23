@@ -1,0 +1,20 @@
+quick_unlock:
+  name: 一键开门
+  description: 自动执行接听（来电时）→ 开门 → 自动挂断流程，并向 iOS 推送执行结果。
+
+test_notification:
+  name: 发送测试门禁通知
+  description: 向已绑定的 iOS 设备发送一条带交互按钮（一键开门/查看画面/拒接）的测试通知，可选附带最新抓拍照片。
+  fields:
+    service:
+      name: 目标通知服务
+      description: 可选指定单个 mobile_app_* 服务名（不带 notify. 前缀）；留空则推送到全部已绑定手机。
+      example: mobile_app_salvatore_iphone
+      selector:
+        text:
+    include_latest_snapshot:
+      name: 附带最新抓拍照片
+      description: 若后端已有抓拍照片，则在测试通知中附带最新一张。
+      default: true
+      selector:
+        boolean:
