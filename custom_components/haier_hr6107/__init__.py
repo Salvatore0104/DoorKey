@@ -21,7 +21,8 @@ from .views import first_coordinator, register_views
 TEST_NOTIFICATION_SCHEMA = vol.Schema(
     {
         vol.Optional("service"): str,
-        vol.Optional("include_latest_snapshot", default=True): bool,
+        vol.Optional("include_latest_snapshot", default=False): bool,
+        vol.Optional("critical", default=True): bool,
     }
 )
 
@@ -41,7 +42,8 @@ def _register_services(hass: HomeAssistant) -> None:
             coordinator = first_coordinator(hass)
             await coordinator.async_send_test_notification(
                 service=call.data.get("service"),
-                include_latest_snapshot=call.data.get("include_latest_snapshot", True),
+                include_latest_snapshot=call.data.get("include_latest_snapshot", False),
+                critical=call.data.get("critical", True),
             )
 
         hass.services.async_register(

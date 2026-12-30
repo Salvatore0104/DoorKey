@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .config import Settings, load_settings
@@ -213,6 +214,75 @@ def create_app(custom_settings: Settings | None = None, custom_profile: Protocol
         except RuntimeError as exc:
             await events.publish("TX", "blocked", "开门请求未发送", source=source, error=str(exc))
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @fastapi_app.get("/api/stream/mjpeg")
+    async def stream_mjpeg(
+        request: Request,
+        fps: float = Query(default=10.0, ge=1.0, le=20.0),
+        token: str | None = Query(default=None),
+    ):
+        if app_settings.auth_required:
+            auth_header = request.headers.get("authorization")
+            bearer = auth_header[7:].strip() if auth_header and auth_header.lower().startswith("bearer ") else None
+            supplied = bearer or request.headers.get("x-api-token") or request.cookies.get("hr6107_session") or token
+            if not valid_token(supplied):
+                raise HTTPException(status_code=401, detail="需要有效的HR-6107访问令牌")
+        return StreamingResponse(
+            media.iter_mjpeg_chunks(fps=fps),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @fastapi_app.websocket("/ws/audio")
+    async def websocket_audio(websocket: WebSocket):
+        token = websocket.query_params.get("token") or websocket.cookies.get("hr6107_session")
+        if app_settings.auth_required and not valid_token(token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        audio_queue = media.subscribe_audio()
+
+        async def _tx_loop():
+            while True:
+                pcm = await audio_queue.get()
+                await websocket.send_bytes(pcm)
+
+        async def _rx_loop():
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    return
+                raw = msg.get("bytes")
+                if raw:
+                    await controller.microphone_pcm_8k(raw)
+
+        tx_task = asyncio.create_task(_tx_loop())
+        rx_task = asyncio.create_task(_rx_loop())
+        try:
+            done, pending = await asyncio.wait(
+                {tx_task, rx_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            for task in done:
+                with suppress(WebSocketDisconnect, asyncio.CancelledError, RuntimeError):
+                    task.result()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            for task in (tx_task, rx_task):
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+            media.unsubscribe_audio(audio_queue)
 
     @fastapi_app.post("/api/webrtc/offer")
     async def offer(body: OfferRequest, _: str = Depends(require_auth)):

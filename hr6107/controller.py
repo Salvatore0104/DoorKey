@@ -568,17 +568,17 @@ class TerminalController:
             with suppress(Exception):
                 await writer.wait_closed()
 
-    async def microphone_frame(self, frame) -> None:
-        if not self.profile.audio_tx_verified:
+    async def _send_pcm_8k(self, pcm_bytes: bytes) -> None:
+        if not pcm_bytes or not self.profile.audio_tx_verified:
             return
         config = self.profile.audio_tx_config()
         if config["codec"].lower() != "pcmu" or config["sample_rate"] != 8000:
             raise RuntimeError("only verified PCMU/8000 audio TX profiles are supported")
-        for converted in self._audio_resampler.resample(frame):
-            # PyAV planes can contain alignment padding. Only consume real PCM
-            # samples, otherwise the packet cadence and audio become corrupted.
-            pcm_size = converted.samples * 2
-            self._audio_tx_buffer.extend(bytes(converted.planes[0])[:pcm_size])
+        # Ensure 16-bit sample alignment.
+        usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+        if usable <= 0:
+            return
+        self._audio_tx_buffer.extend(pcm_bytes[:usable])
         chunk_size = config["packet_samples"] * 2
         transport = self.audio_tx_transport
         if transport is None:
@@ -622,6 +622,20 @@ class TerminalController:
                     bytes=len(packet),
                     sequence=self._audio_tx_sequence - 1,
                 )
+
+    async def microphone_pcm_8k(self, pcm_bytes: bytes) -> None:
+        await self._send_pcm_8k(pcm_bytes)
+
+    async def microphone_frame(self, frame) -> None:
+        if not self.profile.audio_tx_verified:
+            return
+        chunks = bytearray()
+        for converted in self._audio_resampler.resample(frame):
+            # PyAV planes can contain alignment padding. Only consume real PCM
+            # samples, otherwise the packet cadence and audio become corrupted.
+            pcm_size = converted.samples * 2
+            chunks.extend(bytes(converted.planes[0])[:pcm_size])
+        await self._send_pcm_8k(bytes(chunks))
 
     def snapshot(self) -> dict:
         result = self.state.snapshot()

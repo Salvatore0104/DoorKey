@@ -231,3 +231,46 @@ def test_api_endpoints_for_storage_and_snapshots(tmp_path: Path):
         assert client.get("/api/calls/999").status_code == 404
         assert client.delete(f"/api/snapshots/{snap['id']}").status_code == 200
         assert client.get(f"/api/snapshots/{snap['id']}/image").status_code == 404
+
+
+def test_mjpeg_stream_and_audio_ws(tmp_path: Path):
+    settings = Settings(
+        base_dir=Path("."),
+        data_dir=tmp_path,
+        control_port=0,
+        audio_port=0,
+        video_port=0,
+        auth_required=False,
+    )
+    app = create_app(custom_settings=settings, custom_profile=_verified_profile())
+    with TestClient(app) as client:
+        # Verify MJPEG stream yields a multipart JPEG frame immediately
+        with client.stream("GET", "/api/stream/mjpeg?fps=10") as resp:
+            assert resp.status_code == 200
+            assert "multipart/x-mixed-replace" in resp.headers["content-type"]
+            buf = b""
+            for chunk in resp.iter_bytes():
+                buf += chunk
+                if b"\xff\xd9" in buf:
+                    break
+            assert b"--frame" in buf
+            assert b"Content-Type: image/jpeg" in buf
+            assert b"\xff\xd8" in buf and b"\xff\xd9" in buf
+
+        # Verify MediaHub audio subscriber receives decoded 16-bit PCM bytes
+        media: MediaHub = app.state.media
+        q = media.subscribe_audio()
+        try:
+            fake_audio_dgram = bytes(20) + b"\xff" * 512
+            size = asyncio.run(media.feed_audio(fake_audio_dgram))
+            assert size == 512
+            pcm = q.get_nowait()
+            assert len(pcm) == 1024
+        finally:
+            media.unsubscribe_audio(q)
+
+        # Verify /ws/audio streams binary PCM frames
+        with client.websocket_connect("/ws/audio") as ws:
+            client.portal.call(media.feed_audio, bytes(20) + b"\x7f" * 512)
+            data = ws.receive_bytes()
+            assert len(data) == 1024

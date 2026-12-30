@@ -16,6 +16,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     NOTIFICATION_RESULT_TAG,
+    NOTIFICATION_SNAPSHOT_TAG,
     NOTIFICATION_TAG,
     QUICK_UNLOCK_ANSWER_DELAY,
     QUICK_UNLOCK_HANGUP_DELAY,
@@ -157,7 +158,8 @@ class HR6107Coordinator(DataUpdateCoordinator[dict]):
         silent_update: bool = False,
         title: str = "门禁来电",
         message: str = "501 门口机正在呼叫",
-        tag: str = NOTIFICATION_TAG,
+        tag: str | None = None,
+        critical: bool = True,
     ) -> dict[str, Any]:
         actions = [
             {
@@ -179,28 +181,54 @@ class HR6107Coordinator(DataUpdateCoordinator[dict]):
                 "icon": "sfsymbols:phone.down.fill",
             },
         ]
-        data: dict[str, Any] = {
-            "tag": tag,
-            "group": "hr6107",
-            "url": "/door-key/door",
-            "clickAction": "/door-key/door",
-            "presentation_options": ["alert"] if silent_update else ["alert", "badge", "sound"],
-            "ttl": 0,
-            "priority": "high",
-            "actions": actions,
-            "push": {
-                "interruption-level": "time-sensitive",
-                "sound": "none" if silent_update else "default",
-            },
-        }
+
         if snapshot_id is not None:
+            # Send snapshot photo with a SEPARATE tag and passive interruption so it never
+            # collapses/silences the initial loud ring alert on iOS APNs.
+            effective_tag = tag or NOTIFICATION_SNAPSHOT_TAG
             signed_url = self._sign_snapshot_url(snapshot_id)
-            data["image"] = signed_url
-            data["attachment"] = {
-                "url": signed_url,
-                "content-type": "jpeg",
-                "hide-thumbnail": False,
+            data: dict[str, Any] = {
+                "tag": effective_tag,
+                "group": "hr6107",
+                "url": "/door-key/door",
+                "clickAction": "/door-key/door",
+                "presentation_options": ["alert"],
+                "ttl": 0,
+                "priority": "high",
+                "actions": actions,
+                "image": signed_url,
+                "push": {
+                    "interruption-level": "passive",
+                },
             }
+        else:
+            effective_tag = tag or NOTIFICATION_TAG
+            if critical:
+                push_cfg: dict[str, Any] = {
+                    "interruption-level": "critical",
+                    "sound": {
+                        "name": "default",
+                        "critical": 1,
+                        "volume": 1.0,
+                    },
+                }
+            else:
+                push_cfg = {
+                    "interruption-level": "time-sensitive",
+                    "sound": "default",
+                }
+            data = {
+                "tag": effective_tag,
+                "group": "hr6107",
+                "url": "/door-key/door",
+                "clickAction": "/door-key/door",
+                "presentation_options": ["alert", "badge", "sound"],
+                "ttl": 0,
+                "priority": "high",
+                "actions": actions,
+                "push": push_cfg,
+            }
+
         return {
             "title": title,
             "message": message,
@@ -263,20 +291,28 @@ class HR6107Coordinator(DataUpdateCoordinator[dict]):
             await self._persistent_call_notification()
             return False
 
-        msg = "501 门口机正在呼叫（已附实时抓拍，长按可一键开门）" if snapshot_id is not None else "501 门口机正在呼叫"
+        if snapshot_id is not None:
+            title = "门口实时抓拍"
+            msg = "501 门口机抓拍已更新（长按可一键开门）"
+        else:
+            title = "门禁来电"
+            msg = "501 门口机正在呼叫，长按可一键开门"
+
         payload = self._build_call_notification_payload(
             snapshot_id=snapshot_id,
             silent_update=silent_update,
+            title=title,
             message=msg,
         )
         self.logger.info(
-            "Sending HR-6107 call notification (snapshot_id=%s, silent=%s) to: %s",
+            "Sending HR-6107 call notification (snapshot_id=%s, silent=%s, tag=%s) to: %s",
             snapshot_id,
             silent_update,
+            payload["data"]["tag"],
             ", ".join(services),
         )
         sent = await self._async_send_mobile_notifications(payload)
-        if not silent_update:
+        if snapshot_id is None and not silent_update:
             await self._persistent_call_notification()
         if snapshot_id is not None and sent > 0:
             self._last_notified_snapshot_id = snapshot_id
@@ -286,12 +322,13 @@ class HR6107Coordinator(DataUpdateCoordinator[dict]):
         return False
 
     async def _clear_call_notification(self) -> None:
-        payload = {"message": "clear_notification", "data": {"tag": NOTIFICATION_TAG}}
-        for service in self._mobile_notify_services():
-            try:
-                await self.hass.services.async_call("notify", service, payload, blocking=False)
-            except Exception as exc:
-                self.logger.debug("Failed clearing notification on %s: %s", service, exc)
+        for tag in (NOTIFICATION_TAG, NOTIFICATION_SNAPSHOT_TAG):
+            payload = {"message": "clear_notification", "data": {"tag": tag}}
+            for service in self._mobile_notify_services():
+                try:
+                    await self.hass.services.async_call("notify", service, payload, blocking=False)
+                except Exception as exc:
+                    self.logger.debug("Failed clearing notification tag=%s on %s: %s", tag, service, exc)
         await self.hass.services.async_call(
             "persistent_notification",
             "dismiss",
@@ -371,7 +408,8 @@ class HR6107Coordinator(DataUpdateCoordinator[dict]):
     async def async_send_test_notification(
         self,
         service: str | None = None,
-        include_latest_snapshot: bool = True,
+        include_latest_snapshot: bool = False,
+        critical: bool = True,
     ) -> dict[str, Any]:
         snapshot_id: int | None = None
         if include_latest_snapshot:
@@ -383,15 +421,27 @@ class HR6107Coordinator(DataUpdateCoordinator[dict]):
             except Exception as exc:
                 self.logger.debug("Could not fetch latest snapshot for test notification: %s", exc)
 
-        payload = self._build_call_notification_payload(
-            snapshot_id=snapshot_id,
+        alert_payload = self._build_call_notification_payload(
+            snapshot_id=None,
             silent_update=False,
             title="门禁通知测试",
             message="501 门禁推送测试（长按可看到一键开门/查看画面/拒接按钮）",
             tag="hr6107_test",
+            critical=critical,
         )
-        sent = await self._async_send_mobile_notifications(payload, target_service=service)
-        return {"ok": sent > 0, "sent": sent, "snapshot_id": snapshot_id}
+        sent = await self._async_send_mobile_notifications(alert_payload, target_service=service)
+
+        if snapshot_id is not None:
+            snap_payload = self._build_call_notification_payload(
+                snapshot_id=snapshot_id,
+                silent_update=True,
+                title="门禁抓拍测试",
+                message="最新门口抓拍照片测试",
+                tag="hr6107_test_snapshot",
+            )
+            await self._async_send_mobile_notifications(snap_payload, target_service=service)
+
+        return {"ok": sent > 0, "sent": sent, "snapshot_id": snapshot_id, "critical": critical}
 
     def _mobile_notify_services(self) -> list[str]:
         notify = self.hass.services.async_services().get("notify", {})

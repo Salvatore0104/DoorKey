@@ -4,12 +4,14 @@ import asyncio
 import audioop
 import time
 from fractions import Fraction
-from typing import Any
+from typing import Any, AsyncIterator
 
 import av
 from aiortc import AudioStreamTrack, VideoStreamTrack
 
 from .protocol import AudioPacket, VideoPacket
+
+_PLACEHOLDER_JPEG_CACHE: dict[tuple[int, int], bytes] = {}
 
 
 def _replace_latest(queue: asyncio.Queue, item: Any) -> None:
@@ -40,10 +42,33 @@ def encode_frame_jpeg(frame: av.VideoFrame) -> bytes:
     return data
 
 
+def encode_placeholder_jpeg(width: int = 352, height: int = 240) -> bytes:
+    key = (int(width), int(height))
+    cached = _PLACEHOLDER_JPEG_CACHE.get(key)
+    if cached is not None:
+        return cached
+    frame = av.VideoFrame(key[0], key[1], "yuv420p")
+    for index, plane in enumerate(frame.planes):
+        plane.update(bytes([20 if index == 0 else 128]) * plane.buffer_size)
+    data = encode_frame_jpeg(frame)
+    _PLACEHOLDER_JPEG_CACHE[key] = data
+    return data
+
+
+def _mjpeg_part(jpeg: bytes) -> bytes:
+    header = (
+        b"--frame\r\n"
+        b"Content-Type: image/jpeg\r\n"
+        + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
+    )
+    return header + jpeg + b"\r\n"
+
+
 class MediaHub:
     def __init__(self) -> None:
         self.video_queue: asyncio.Queue = asyncio.Queue(maxsize=4)
         self.audio_queue: asyncio.Queue = asyncio.Queue(maxsize=30)
+        self._audio_subscribers: set[asyncio.Queue[bytes]] = set()
         self.video_decoder = av.CodecContext.create("h264", "r")
         self.video_width = 352
         self.video_height = 240
@@ -55,6 +80,14 @@ class MediaHub:
     def _notify_frame_waiters(self) -> None:
         for waiter in tuple(self._frame_waiters):
             waiter.set()
+
+    def subscribe_audio(self) -> asyncio.Queue[bytes]:
+        queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=25)
+        self._audio_subscribers.add(queue)
+        return queue
+
+    def unsubscribe_audio(self, queue: asyncio.Queue[bytes]) -> None:
+        self._audio_subscribers.discard(queue)
 
     async def feed_video(self, datagram: bytes) -> int:
         packet = VideoPacket.parse(datagram)
@@ -110,9 +143,52 @@ class MediaHub:
         jpeg = encode_frame_jpeg(target)
         return jpeg, int(target.width), int(target.height)
 
+    async def iter_mjpeg_chunks(self, fps: float = 10.0) -> AsyncIterator[bytes]:
+        min_interval = 1.0 / max(1.0, float(fps))
+        last_seq = -1
+        last_emit_at = 0.0
+
+        while True:
+            frame, seq = self.get_latest_frame()
+            if frame is None:
+                jpeg = await asyncio.to_thread(
+                    encode_placeholder_jpeg, self.video_width, self.video_height
+                )
+                yield _mjpeg_part(jpeg)
+                last_emit_at = time.monotonic()
+                await self.wait_for_frame(min_seq=seq, timeout=2.0)
+                continue
+
+            if seq == last_seq:
+                new_frame, new_seq = await self.wait_for_frame(min_seq=last_seq, timeout=2.0)
+                if new_frame is not None:
+                    frame, seq = new_frame, new_seq
+                else:
+                    # Keepalive re-emit prevents proxies/browsers from timing out while idle.
+                    frame, seq = self.get_latest_frame()
+                    if frame is None:
+                        continue
+
+            elapsed = time.monotonic() - last_emit_at
+            if elapsed < min_interval and last_emit_at > 0:
+                await asyncio.sleep(min_interval - elapsed)
+                frame, seq = self.get_latest_frame()
+                if frame is None:
+                    continue
+
+            encoded = await asyncio.to_thread(self.capture_jpeg, frame)
+            if encoded is None:
+                continue
+            jpeg, _w, _h = encoded
+            last_seq = seq
+            last_emit_at = time.monotonic()
+            yield _mjpeg_part(jpeg)
+
     async def feed_audio(self, datagram: bytes) -> int:
         packet = AudioPacket.parse(datagram)
         pcm = audioop.ulaw2lin(packet.pcmu, 2)
+        for subscriber in tuple(self._audio_subscribers):
+            _replace_latest(subscriber, pcm)
         frame = av.AudioFrame(format="s16", layout="mono", samples=len(pcm) // 2)
         frame.sample_rate = 8000
         frame.time_base = Fraction(1, 8000)

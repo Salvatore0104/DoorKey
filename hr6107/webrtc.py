@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 
 from .events import EventBus
 from .media import HaierAudioTrack, HaierVideoTrack, MediaHub
@@ -16,7 +16,8 @@ class WebRTCManager:
         self.peers: set[RTCPeerConnection] = set()
 
     async def offer(self, sdp: str, offer_type: str) -> dict[str, str]:
-        pc = RTCPeerConnection()
+        # Avoid querying public STUN over bypass proxies; keep LAN host candidates only.
+        pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=[]))
         self.peers.add(pc)
 
         @pc.on("connectionstatechange")
@@ -25,6 +26,10 @@ class WebRTCManager:
             if pc.connectionState in {"failed", "closed"}:
                 await pc.close()
                 self.peers.discard(pc)
+
+        @pc.on("iceconnectionstatechange")
+        async def on_iceconnectionstatechange():
+            await self.events.publish("WEBRTC", "info", "ICE连接状态变化", state=pc.iceConnectionState)
 
         @pc.on("track")
         def on_track(track):

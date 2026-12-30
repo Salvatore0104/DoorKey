@@ -16,13 +16,22 @@ def _install_stubs():
         vol.Required = lambda *a, **kw: a[0]
         sys.modules["voluptuous"] = vol
 
-    # Minimal aiohttp stub (only needed so api.py imports cleanly in hr6107 image)
+    # Minimal aiohttp stub (only needed so api.py/views.py import cleanly in hr6107 image)
     if "aiohttp" not in sys.modules:
         aiohttp = types.ModuleType("aiohttp")
-        aiohttp.ClientResponseError = type("ClientResponseError", (Exception,), {"status": 500, "message": ""})
+        aiohttp.ClientError = type("ClientError", (Exception,), {})
+        aiohttp.ClientResponseError = type("ClientResponseError", (aiohttp.ClientError,), {"status": 500, "message": ""})
         aiohttp.ClientSession = object
-        aiohttp.ClientTimeout = lambda total=5: total
-        aiohttp.web = types.SimpleNamespace(HTTPNotFound=Exception, json_response=lambda *a, **kw: (a, kw), Response=object, FileResponse=object)
+        aiohttp.ClientTimeout = lambda **kw: kw
+        aiohttp.WSMsgType = types.SimpleNamespace(BINARY=2, TEXT=1, CLOSE=8, CLOSED=257, ERROR=258)
+        aiohttp.web = types.SimpleNamespace(
+            HTTPNotFound=Exception,
+            json_response=lambda *a, **kw: (a, kw),
+            Response=object,
+            StreamResponse=object,
+            WebSocketResponse=object,
+            FileResponse=object,
+        )
         sys.modules["aiohttp"] = aiohttp
 
     # Minimal homeassistant stubs for coordinator unit tests
@@ -133,19 +142,48 @@ def test_call_notification_payload_initial_and_snapshot_update():
     coord = coord_mod.HR6107Coordinator(hass, api=SimpleNamespace())
 
     initial = coord._build_call_notification_payload()
-    assert initial["data"]["push"]["interruption-level"] == "time-sensitive"
-    assert initial["data"]["push"]["sound"] == "default"
+    assert initial["data"]["tag"] == "hr6107_call"
+    assert initial["data"]["push"]["interruption-level"] == "critical"
+    assert initial["data"]["push"]["sound"] == {"name": "default", "critical": 1, "volume": 1.0}
+    assert initial["data"]["presentation_options"] == ["alert", "badge", "sound"]
     assert "image" not in initial["data"]
+    assert "attachment" not in initial["data"]
     actions = {a["action"]: a for a in initial["data"]["actions"]}
     assert actions["HR6107_QUICK_UNLOCK"]["authenticationRequired"] is True
     assert "HR6107_REJECT" in actions
     assert actions["URI"]["uri"] == "/door-key/door"
 
+    non_critical = coord._build_call_notification_payload(critical=False)
+    assert non_critical["data"]["push"]["interruption-level"] == "time-sensitive"
+    assert non_critical["data"]["push"]["sound"] == "default"
+
     updated = coord._build_call_notification_payload(snapshot_id=7, silent_update=True)
-    assert updated["data"]["push"]["sound"] == "none"
+    # Must use a SEPARATE tag and passive interruption so it never silences hr6107_call
+    assert updated["data"]["tag"] == "hr6107_call_snapshot"
+    assert updated["data"]["tag"] != initial["data"]["tag"]
+    assert updated["data"]["push"]["interruption-level"] == "passive"
+    assert "sound" not in updated["data"]["push"]
     assert updated["data"]["image"] == "/api/haier_hr6107/snapshots/7/image?authSig=test-sig"
-    assert updated["data"]["attachment"]["content-type"] == "jpeg"
-    assert updated["data"]["attachment"]["url"] == updated["data"]["image"]
+    assert "attachment" not in updated["data"]
+
+
+def test_clear_call_notification_clears_both_tags():
+    coord_mod = _load_coordinator_module()
+    hass = _FakeHass(["mobile_app_iphone_1"])
+    coord = coord_mod.HR6107Coordinator(hass, api=SimpleNamespace())
+    coord._notification_visible = True
+    coord._last_notified_snapshot_id = 5
+
+    asyncio.run(coord._clear_call_notification())
+    cleared_tags = [
+        c[2]["data"]["tag"]
+        for c in hass.services.calls
+        if c[0] == "notify" and c[2].get("message") == "clear_notification"
+    ]
+    assert "hr6107_call" in cleared_tags
+    assert "hr6107_call_snapshot" in cleared_tags
+    assert coord._notification_visible is False
+    assert coord._last_notified_snapshot_id is None
 
 
 def test_multi_device_send_isolates_failure():

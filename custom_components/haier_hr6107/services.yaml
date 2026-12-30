@@ -4,7 +4,7 @@ quick_unlock:
 
 test_notification:
   name: 发送测试门禁通知
-  description: 向已绑定的 iOS 设备发送一条带交互按钮（一键开门/查看画面/拒接）的测试通知，可选附带最新抓拍照片。
+  description: 向已绑定的 iOS 设备发送一条带交互按钮（一键开门/查看画面/拒接）的测试通知，可选另发一条最新抓拍照片通知。
   fields:
     service:
       name: 目标通知服务
@@ -14,7 +14,13 @@ test_notification:
         text:
     include_latest_snapshot:
       name: 附带最新抓拍照片
-      description: 若后端已有抓拍照片，则在测试通知中附带最新一张。
+      description: 若后端已有抓拍照片，则另发一条被动抓拍通知（不覆盖主响铃通知）。
+      default: false
+      selector:
+        boolean:
+    critical:
+      name: 重要警告（穿透静音）
+      description: 开启时使用 iOS Critical Alert（需在手机设置中允许 HA 重要警告）；关闭时使用时效性通知。
       default: true
       selector:
         boolean:
